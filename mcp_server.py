@@ -178,7 +178,8 @@ def connect_kernel(ctx: Context, connection_info: dict) -> str:
 def execute_cell(
     ctx: Context,
     notebook_path: str,
-    cell_index: int
+    cell_index: int,
+    timeout: int = 30
 ) -> str:
     """
     Execute a specific cell in a Jupyter notebook using the current kernel.
@@ -191,6 +192,7 @@ def execute_cell(
     Args:
         notebook_path: Absolute path to the .ipynb file
         cell_index: Index of the cell to execute (0-based)
+        timeout: Maximum time in seconds to wait for cell execution (default: 30)
     """
     ctx.info(f"Executing cell {cell_index} in notebook: {notebook_path}")
     try:
@@ -223,12 +225,13 @@ def execute_cell(
         ctx.info("Collecting execution outputs")
         outputs = []
         execution_count = None
-        timeout = 30
         start_time = time.time()
+        timed_out = False
 
         while True:
             if time.time() - start_time > timeout:
-                ctx.warning("Output collection timeout reached")
+                ctx.error(f"Cell execution timeout after {timeout}s")
+                timed_out = True
                 break
 
             try:
@@ -283,6 +286,35 @@ def execute_cell(
 
         # Update cell
         ctx.info(f"Execution completed. Collected {len(outputs)} output(s)")
+
+        # Handle timeout case
+        if timed_out:
+            ctx.error("Cell execution timed out, not updating notebook file")
+            output_summary = []
+            for out in outputs:
+                if out.output_type == 'execute_result':
+                    output_summary.append(str(out.data.get('text/plain', '')))
+                elif out.output_type == 'stream':
+                    output_summary.append(out.text)
+                elif out.output_type == 'error':
+                    output_summary.append(f"Error: {out.ename}: {out.evalue}")
+
+            result_text = (
+                f"❌ TIMEOUT: Cell {cell_index} execution exceeded {timeout}s\n"
+                f"   The cell may still be running in the kernel.\n"
+                f"   Partial outputs collected: {len(outputs)}\n\n"
+            )
+
+            if output_summary:
+                result_text += "Partial output:\n" + "\n".join(output_summary[:5])
+                if len(output_summary) > 5:
+                    result_text += f"\n... and {len(output_summary) - 5} more output(s)"
+            else:
+                result_text += "Partial output: (no output collected)"
+
+            result_text += "\n\n⚠️  The notebook was NOT updated due to timeout."
+            return result_text
+
         cell.outputs = outputs
         if execution_count is not None:
             cell.execution_count = execution_count
@@ -335,7 +367,7 @@ def execute_cell(
 
 
 @mcp.tool()
-def execute_code(ctx: Context, code: str) -> str:
+def execute_code(ctx: Context, code: str, timeout: int = 30) -> str:
     """
     Execute arbitrary Python code in the current Jupyter kernel.
 
@@ -356,6 +388,7 @@ def execute_code(ctx: Context, code: str) -> str:
 
     Args:
         code: Python code to execute (preferably read-only inspection code)
+        timeout: Maximum time in seconds to wait for execution (default: 30)
     """
     ctx.info("Executing code in current kernel")
     ctx.debug(f"Code to execute: {code[:100]}..." if len(code) > 100 else f"Code to execute: {code}")
@@ -370,12 +403,13 @@ def execute_code(ctx: Context, code: str) -> str:
         # Collect outputs
         ctx.info("Collecting outputs")
         outputs = []
-        timeout = 30
         start_time = time.time()
+        timed_out = False
 
         while True:
             if time.time() - start_time > timeout:
-                ctx.warning("Output collection timeout reached")
+                ctx.error(f"Code execution timeout after {timeout}s")
+                timed_out = True
                 break
 
             try:
@@ -407,6 +441,21 @@ def execute_code(ctx: Context, code: str) -> str:
                 pass
 
         ctx.info(f"Code execution completed. Collected {len(outputs)} output(s)")
+
+        # Handle timeout case
+        if timed_out:
+            ctx.error("Code execution timed out")
+            result_text = (
+                f"❌ TIMEOUT: Code execution exceeded {timeout}s\n"
+                f"   The code may still be running in the kernel.\n"
+                f"   Partial outputs collected: {len(outputs)}\n\n"
+            )
+            if outputs:
+                result_text += "Partial output:\n" + "\n".join(outputs)
+            else:
+                result_text += "Partial output: (no output collected)"
+            return result_text
+
         result_text = "✅ Code executed\n\n"
         if outputs:
             result_text += "Output:\n" + "\n".join(outputs)
